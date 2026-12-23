@@ -7,9 +7,6 @@ on:
   push:
     branches:
       - main
-    paths:
-      - 'RuzgarGkte_Tool/**'
-      - '.github/workflows/build-windows.yml'
 
 permissions:
   contents: read
@@ -18,81 +15,109 @@ jobs:
   build-windows:
     name: Build Windows EXE
     runs-on: windows-latest
-    timeout-minutes: 45
-
-    defaults:
-      run:
-        working-directory: RuzgarGkte_Tool
+    timeout-minutes: 60
 
     steps:
-      - name: Download repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Python
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-          cache: pip
-          cache-dependency-path: RuzgarGkte_Tool/requirements.txt
+
+      - name: Find project directory
+        shell: pwsh
+        run: |
+          $found = Get-ChildItem -Path $env:GITHUB_WORKSPACE -Filter "requirements.txt" -File -Recurse |
+            Where-Object {
+              $dir = $_.DirectoryName
+              (Test-Path (Join-Path $dir "main.py")) -and
+              (Test-Path (Join-Path $dir "core.py")) -and
+              (Test-Path (Join-Path $dir "modules.py")) -and
+              (Test-Path (Join-Path $dir "plugin_manager.py"))
+            } |
+            Select-Object -First 1
+
+          if (-not $found) {
+            throw "Project files not found. Check the uploaded ZIP folder structure."
+          }
+
+          $projectDir = $found.DirectoryName
+          $relative = $projectDir.Substring($env:GITHUB_WORKSPACE.Length).TrimStart('\')
+
+          "PROJECT_DIR=$relative" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          Write-Host "Project directory: $projectDir"
 
       - name: Upgrade pip
         run: python -m pip install --upgrade pip
 
-      - name: Install project dependencies
-        run: python -m pip install -r requirements.txt
+      - name: Install project requirements
+        shell: pwsh
+        run: |
+          python -m pip install -r "$env:GITHUB_WORKSPACE/$env:PROJECT_DIR/requirements.txt"
 
       - name: Install PyInstaller
         run: python -m pip install pyinstaller
 
-      - name: Check project files
+      - name: Verify project files
         shell: pwsh
         run: |
+          $project = Join-Path $env:GITHUB_WORKSPACE $env:PROJECT_DIR
+
           $required = @(
             "main.py",
             "core.py",
             "modules.py",
             "plugin_manager.py",
-            "requirements.txt"
+            "requirements.txt",
+            "plugin_template/manifest.json",
+            "plugin_template/plugin.py"
           )
 
           foreach ($file in $required) {
-            if (!(Test-Path $file)) {
-              throw "Missing required file: $file"
+            $path = Join-Path $project $file
+            if (!(Test-Path $path)) {
+              throw "Missing file: $file"
             }
           }
 
-      - name: Validate Python files
+          Write-Host "All required files found."
+
+      - name: Validate Python syntax
+        shell: pwsh
         run: |
+          $project = Join-Path $env:GITHUB_WORKSPACE $env:PROJECT_DIR
+          Set-Location $project
+
           python -m py_compile main.py core.py modules.py plugin_manager.py
 
       - name: Build Windows application
+        shell: pwsh
         run: |
-          python -m PyInstaller `
-            --noconfirm `
-            --clean `
-            --windowed `
-            --name RuzgarGkteTool `
-            --collect-all keyring `
-            --collect-all pygame `
-            --collect-all PIL `
-            --hidden-import keyring.backends.Windows `
-            main.py
+          $project = Join-Path $env:GITHUB_WORKSPACE $env:PROJECT_DIR
+          Set-Location $project
+
+          python -m PyInstaller --noconfirm --clean --windowed --name RuzgarGkteTool --add-data "plugin_template;plugin_template" --collect-all keyring --collect-all pygame --collect-all PIL main.py
 
       - name: Verify EXE
         shell: pwsh
         run: |
-          $exe = "dist/RuzgarGkteTool/RuzgarGkteTool.exe"
+          $project = Join-Path $env:GITHUB_WORKSPACE $env:PROJECT_DIR
+          $exe = Join-Path $project "dist/RuzgarGkteTool/RuzgarGkteTool.exe"
 
           if (!(Test-Path $exe)) {
-            throw "EXE was not generated!"
+            throw "Windows EXE was not generated."
           }
 
-          Write-Host "EXE successfully created."
+          Write-Host "EXE successfully generated."
+          Get-Item $exe | Format-List Name, Length, FullName
 
       - name: Upload Windows application
         uses: actions/upload-artifact@v4
         with:
           name: RuzgarGkteTool-Windows
-          path: RuzgarGkte_Tool/dist/RuzgarGkteTool/
+          path: ${{ env.PROJECT_DIR }}/dist/RuzgarGkteTool/
           if-no-files-found: error
           retention-days: 14
